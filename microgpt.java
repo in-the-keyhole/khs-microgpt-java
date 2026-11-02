@@ -46,6 +46,16 @@ public class microgpt {
     private int stepCursor = 0; // which doc is used next
     private int maxTrainSteps = 1000; // stop condition for auto-train
 
+    // Sampling-time visualization (per forward pass)
+    // visLastAttn[li][h][t] holds attention weights over time t for each head h at layer li
+    private double[][][] visLastAttn; // ragged third dimension per step
+    private int visLastPosId = -1;    // position id used in last gpt() call
+    private int visLastTokenId = -1;  // token id used in last gpt() call
+    // Per-head Q/K/V magnitudes for the most recent step (per layer/head)
+    private double[][] visQmag; // [layer][head]
+    private double[][] visKmag; // [layer][head]
+    private double[][] visVmag; // [layer][head]
+
     // Parameter info container for UI
     static class ParamInfo {
         final String name;
@@ -287,6 +297,14 @@ public class microgpt {
         for (int i = 0; i < nEmbd; i++) x[i] = tokEmb[i].add(posEmb[i]);
         x = rmsnorm(x);
 
+        // Prepare per-step attention capture for visualization (sampling or debug)
+        visLastPosId = posId;
+        visLastTokenId = tokenId;
+        visLastAttn = new double[nLayer][][];
+        visQmag = new double[nLayer][nHead];
+        visKmag = new double[nLayer][nHead];
+        visVmag = new double[nLayer][nHead];
+
         for (int li = 0; li < nLayer; li++) {
             // Multi-head attention
             Value[] xResidual = x;
@@ -297,12 +315,25 @@ public class microgpt {
             keys.get(li).add(k);
             values.get(li).add(v);
             List<Value> xAttn = new ArrayList<>(nEmbd);
+            // allocate head arrays lazily once T (cache length) is known
+            int Tlayer = keys.get(li).size();
+            if (visLastAttn[li] == null) visLastAttn[li] = new double[nHead][];
             for (int h = 0; h < nHead; h++) {
                 int hs = h * headDim;
                 Value[] qh = Arrays.copyOfRange(q, hs, hs + headDim);
                 // Collect k_h and v_h up to current time
                 List<Value[]> khList = keys.get(li);
                 List<Value[]> vhList = values.get(li);
+                // Magnitude bars (RMS) for Q/K/V of this head at current step
+                double sq;
+                sq = 0.0; for (int j = 0; j < headDim; j++) { double d = qh[j].data; sq += d*d; }
+                visQmag[li][h] = Math.sqrt(sq / Math.max(1, headDim));
+                Value[] khCur = Arrays.copyOfRange(k, hs, hs + headDim);
+                sq = 0.0; for (int j = 0; j < headDim; j++) { double d = khCur[j].data; sq += d*d; }
+                visKmag[li][h] = Math.sqrt(sq / Math.max(1, headDim));
+                Value[] vhCur = Arrays.copyOfRange(v, hs, hs + headDim);
+                sq = 0.0; for (int j = 0; j < headDim; j++) { double d = vhCur[j].data; sq += d*d; }
+                visVmag[li][h] = Math.sqrt(sq / Math.max(1, headDim));
                 Value[] attnLogits = new Value[khList.size()];
                 for (int t = 0; t < khList.size(); t++) {
                     Value[] kth = Arrays.copyOfRange(khList.get(t), hs, hs + headDim);
@@ -318,6 +349,11 @@ public class microgpt {
                         lastAttnHeatmap[posId][t] = attnWeights[t].data;
                     }
                 }
+                // Store per-head attention for this step (for Sampling visualization)
+                if (visLastAttn[li][h] == null || visLastAttn[li][h].length != Tlayer) {
+                    visLastAttn[li][h] = new double[Tlayer];
+                }
+                for (int t = 0; t < Tlayer; t++) visLastAttn[li][h][t] = attnWeights[t].data;
                 Value[] headOut = new Value[headDim];
                 for (int j = 0; j < headDim; j++) {
                     Value acc = new Value(0.0);
@@ -407,6 +443,13 @@ public class microgpt {
     public synchronized int getTrainStepCount() { return stepCursor; }
     public synchronized int getMaxTrainSteps() { return maxTrainSteps; }
     public synchronized void setMaxTrainSteps(int n) { this.maxTrainSteps = Math.max(1, n); }
+    // Sampling vis accessors
+    public synchronized double[][][] getVisLastAttn() { return visLastAttn; }
+    public synchronized int getVisLastPosId() { return visLastPosId; }
+    public synchronized int getVisLastTokenId() { return visLastTokenId; }
+    public synchronized double[][] getVisQmag() { return visQmag; }
+    public synchronized double[][] getVisKmag() { return visKmag; }
+    public synchronized double[][] getVisVmag() { return visVmag; }
     public synchronized java.util.List<ParamInfo> getParamInfos() {
         java.util.List<ParamInfo> out = new java.util.ArrayList<>();
         for (Map.Entry<String, Value[][]> e : state.entrySet()) {
@@ -436,6 +479,14 @@ public class microgpt {
             for (int j = 0; j < c; j++) M[i][j] = W[i][j].data;
         }
         return M;
+    }
+    public synchronized Value getParamValueCell(String name, int row, int col) {
+        Value[][] W = state.get(name);
+        if (W == null) return null;
+        if (row < 0 || row >= W.length) return null;
+        if (W.length == 0) return null;
+        if (col < 0 || col >= W[0].length) return null;
+        return W[row][col];
     }
 
     private void trainAndInfer() {
@@ -535,7 +586,7 @@ public class microgpt {
     // ------------------------------
     // Simple Swing GUI
     // ------------------------------
-    static class UI {
+        static class UI {
         static void launch(microgpt app) {
             javax.swing.SwingUtilities.invokeLater(() -> createAndShow(app));
         }
@@ -653,6 +704,12 @@ public class microgpt {
             private final javax.swing.JComboBox<String> selector;
             private final javax.swing.JLabel lossLabel;
             private final javax.swing.JLabel rangeLabel;
+            // cached for click handling
+            private int lastRows = 0, lastCols = 0, lastCw = 0, lastCh = 0, lastOx = 0, lastOy = 0, lastDrawH = 0;
+            // selection + inspect dialog
+            private int selRow = -1, selCol = -1;
+            private javax.swing.JDialog inspectDialog;
+            private javax.swing.JTextArea inspectArea;
             MatrixPanel(microgpt app) {
                 super(new java.awt.BorderLayout());
                 this.app = app;
@@ -666,7 +723,124 @@ public class microgpt {
                 top.add(rangeLabel);
                 add(top, java.awt.BorderLayout.NORTH);
                 reloadNames();
-                selector.addActionListener(e -> repaint());
+                selector.addActionListener(e -> {
+                    // on param change, clear selection and close dialog
+                    selRow = selCol = -1;
+                    if (inspectDialog != null) { inspectDialog.dispose(); inspectDialog = null; }
+                    repaint();
+                });
+
+                // Click to inspect cell children/localGrads
+                addMouseListener(new java.awt.event.MouseAdapter() {
+                    @Override public void mouseClicked(java.awt.event.MouseEvent e) {
+                        String name = (String) selector.getSelectedItem();
+                        if (name == null) return;
+                        // Recompute layout like in paint
+                        double[][] M = app.getParamMatrix(name);
+                        if (M == null) return;
+                        int rows = M.length;
+                        int cols = rows > 0 ? M[0].length : 0;
+                        if (rows == 0 || cols == 0) return;
+                        int W = getWidth();
+                        int Hh = getHeight() - 60;
+                        int cw = Math.max(2, W / Math.max(1, cols));
+                        int ch = Math.max(2, Hh / Math.max(1, rows));
+                        int ox = 0, oy = 20;
+                        int x = e.getX(), y = e.getY();
+                        int j = (x - ox) / cw; // col
+                        int i = (y - oy) / ch; // row
+                        if (i < 0 || i >= rows || j < 0 || j >= cols) return;
+                        microgpt.Value v = app.getParamValueCell(name, i, j);
+                        if (v == null) return;
+                        selRow = i; selCol = j;
+                        openOrUpdateInspect(name, rows, cols, i, j, v);
+                        repaint();
+                    }
+                });
+
+                // Arrow key navigation for selection and live update
+                java.util.function.Consumer<int[]> mover = delta -> {
+                    String name = (String) selector.getSelectedItem();
+                    if (name == null) return;
+                    double[][] M = app.getParamMatrix(name);
+                    if (M == null || M.length == 0 || M[0].length == 0) return;
+                    int rows = M.length, cols = M[0].length;
+                    if (selRow < 0 || selCol < 0) { selRow = 0; selCol = 0; }
+                    selRow = Math.max(0, Math.min(rows - 1, selRow + delta[0]));
+                    selCol = Math.max(0, Math.min(cols - 1, selCol + delta[1]));
+                    microgpt.Value v = app.getParamValueCell(name, selRow, selCol);
+                    if (v != null) openOrUpdateInspect(name, rows, cols, selRow, selCol, v);
+                    repaint();
+                };
+                javax.swing.Action up = new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { mover.accept(new int[]{-1,0}); } };
+                javax.swing.Action down = new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { mover.accept(new int[]{1,0}); } };
+                javax.swing.Action left = new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { mover.accept(new int[]{0,-1}); } };
+                javax.swing.Action right = new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { mover.accept(new int[]{0,1}); } };
+                javax.swing.InputMap im = getInputMap(WHEN_IN_FOCUSED_WINDOW);
+                javax.swing.ActionMap am = getActionMap();
+                im.put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_UP, 0), "up"); am.put("up", up);
+                im.put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_DOWN, 0), "down"); am.put("down", down);
+                im.put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_LEFT, 0), "left"); am.put("left", left);
+                im.put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_RIGHT, 0), "right"); am.put("right", right);
+            }
+            private void openOrUpdateInspect(String name, int rows, int cols, int i, int j, microgpt.Value v) {
+                if (inspectDialog == null) {
+                    java.awt.Window top = javax.swing.SwingUtilities.getWindowAncestor(this);
+                    inspectDialog = new javax.swing.JDialog(top, "", java.awt.Dialog.ModalityType.MODELESS);
+                    inspectArea = new javax.swing.JTextArea(16, 48);
+                    inspectArea.setEditable(false);
+                    inspectArea.setFont(new java.awt.Font(java.awt.Font.MONOSPACED, java.awt.Font.PLAIN, 12));
+                    javax.swing.JScrollPane sp = new javax.swing.JScrollPane(inspectArea);
+                    inspectDialog.getContentPane().add(sp);
+                    inspectDialog.pack();
+                    inspectDialog.setLocationRelativeTo(this);
+                    // Key bindings inside dialog too
+                    javax.swing.InputMap im = inspectDialog.getRootPane().getInputMap(javax.swing.JComponent.WHEN_IN_FOCUSED_WINDOW);
+                    javax.swing.ActionMap am = inspectDialog.getRootPane().getActionMap();
+                    im.put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_UP, 0), "up");
+                    im.put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_DOWN, 0), "down");
+                    im.put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_LEFT, 0), "left");
+                    im.put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_RIGHT, 0), "right");
+                    am.put("up", new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { moveSel(-1,0); } });
+                    am.put("down", new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { moveSel(1,0); } });
+                    am.put("left", new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { moveSel(0,-1); } });
+                    am.put("right", new javax.swing.AbstractAction() { public void actionPerformed(java.awt.event.ActionEvent e) { moveSel(0,1); } });
+                }
+                inspectDialog.setTitle(String.format("%s  shape=(%d,%d)  cell=[%d,%d]", name, rows, cols, i, j));
+                inspectArea.setText(buildCellInfo(name, i, j, v));
+                if (!inspectDialog.isVisible()) inspectDialog.setVisible(true);
+            }
+            private void moveSel(int di, int dj) {
+                String name = (String) selector.getSelectedItem();
+                if (name == null) return;
+                double[][] M = app.getParamMatrix(name);
+                if (M == null || M.length == 0 || M[0].length == 0) return;
+                int rows = M.length, cols = M[0].length;
+                if (selRow < 0 || selCol < 0) { selRow = 0; selCol = 0; }
+                selRow = Math.max(0, Math.min(rows - 1, selRow + di));
+                selCol = Math.max(0, Math.min(cols - 1, selCol + dj));
+                microgpt.Value v = app.getParamValueCell(name, selRow, selCol);
+                if (v != null && inspectDialog != null) {
+                    inspectDialog.setTitle(String.format("%s  shape=(%d,%d)  cell=[%d,%d]", name, rows, cols, selRow, selCol));
+                    inspectArea.setText(buildCellInfo(name, selRow, selCol, v));
+                }
+                repaint();
+            }
+            private String buildCellInfo(String name, int i, int j, microgpt.Value v) {
+                StringBuilder sb = new StringBuilder();
+                sb.append("Param: ").append(name).append(" [").append(i).append(", ").append(j).append("]\n");
+                sb.append(String.format(java.util.Locale.US, "value=%.6g, grad=%.6g\n", v.data, v.grad));
+                java.util.List<microgpt.Value> childrenList = v.children;
+                java.util.List<Double> lgr = v.localGrads;
+                sb.append("children: ").append(childrenList == null ? 0 : childrenList.size()).append("\n");
+                if (childrenList != null) {
+                    for (int idx = 0; idx < childrenList.size(); idx++) {
+                        microgpt.Value c = childrenList.get(idx);
+                        double lg = (lgr != null && idx < lgr.size()) ? lgr.get(idx) : Double.NaN;
+                        sb.append(String.format(java.util.Locale.US, "  [%d] child.value=%.6g  localGrad=%.6g\n", idx, c.data, lg));
+                    }
+                }
+                return sb.toString();
             }
             void reloadNames() {
                 java.util.List<ParamInfo> infos = app.getParamInfos();
@@ -688,6 +862,7 @@ public class microgpt {
                 int Hh = getHeight() - 60; // leave space for header and legend
                 int cw = Math.max(2, W / Math.max(1, cols));
                 int ch = Math.max(2, Hh / Math.max(1, rows));
+                lastRows = rows; lastCols = cols; lastCw = cw; lastCh = ch; lastOx = 0; lastOy = 20; lastDrawH = Hh;
                 // find min/max and abs max for color scaling (diverging around 0)
                 double minV = Double.POSITIVE_INFINITY, maxV = Double.NEGATIVE_INFINITY;
                 for (int i = 0; i < rows; i++) {
@@ -699,7 +874,7 @@ public class microgpt {
                 }
                 double amax = Math.max(1e-12, Math.max(Math.abs(minV), Math.abs(maxV)));
                 rangeLabel.setText(String.format("Range: [%.3f, %.3f] (±%.3f)", minV, maxV, amax));
-                int ox = 0, oy = 20;
+                int ox = lastOx, oy = lastOy;
                 for (int i = 0; i < rows; i++) {
                     for (int j = 0; j < cols; j++) {
                         double v = M[i][j] / amax; // -1..1
@@ -724,10 +899,21 @@ public class microgpt {
                 g.setColor(java.awt.Color.DARK_GRAY);
                 g.drawRect(ox, oy, Math.min(W - 1, cols * cw), Math.min(Hh - 1, rows * ch));
 
+                // Draw selection highlight
+                if (selRow >= 0 && selCol >= 0 && selRow < rows && selCol < cols) {
+                    int sx = ox + selCol * cw;
+                    int sy = oy + selRow * ch;
+                    g.setColor(new java.awt.Color(255, 140, 0));
+                    ((java.awt.Graphics2D)g).setStroke(new java.awt.BasicStroke(2f));
+                    g.drawRect(sx, sy, cw, ch);
+                    ((java.awt.Graphics2D)g).setStroke(new java.awt.BasicStroke(1f));
+                }
+
                 // Draw diverging color legend at bottom
                 int legendW = Math.min(280, W - 20);
                 int legendH = 12;
-                int lx = 10, ly = getHeight() - legendH - 8;
+                int bottomMargin = 30; // leave extra room for tick labels
+                int lx = 10, ly = getHeight() - legendH - bottomMargin;
                 for (int i = 0; i < legendW; i++) {
                     double t = legendW <= 1 ? 0.0 : (i / (double)(legendW - 1));
                     double val = -amax + 2 * amax * t; // from -amax..+amax
@@ -838,6 +1024,9 @@ public class microgpt {
             private javax.swing.JTextField tempField;
             private javax.swing.JButton newBtn, stepBtn, autoBtn, stopBtn;
             private javax.swing.JLabel outLabel, stateLabel;
+            private javax.swing.JComboBox<String> layerSel, headSel;
+            private javax.swing.JCheckBox labelsChk;
+            private final VizPanel vizPanel;
 
             // Inference state
             private java.util.List<java.util.List<Value[]>> keys;
@@ -866,9 +1055,25 @@ public class microgpt {
                 controls.add(stepBtn);
                 controls.add(autoBtn);
                 controls.add(stopBtn);
+                // Layer/head selectors and labels toggle
+                controls.add(new javax.swing.JLabel("Layer:"));
+                layerSel = new javax.swing.JComboBox<>();
+                for (int i = 0; i < app.nLayer; i++) layerSel.addItem("Layer " + i);
+                layerSel.setSelectedIndex(0);
+                controls.add(layerSel);
+                controls.add(new javax.swing.JLabel("Head:"));
+                headSel = new javax.swing.JComboBox<>();
+                headSel.addItem("All Heads");
+                for (int i = 0; i < app.nHead; i++) headSel.addItem("Head " + i);
+                headSel.setSelectedIndex(0);
+                controls.add(headSel);
+                labelsChk = new javax.swing.JCheckBox("Labels", false);
+                controls.add(labelsChk);
                 add(controls, java.awt.BorderLayout.NORTH);
 
                 javax.swing.JPanel center = new javax.swing.JPanel(new java.awt.BorderLayout());
+                vizPanel = new VizPanel();
+                center.add(vizPanel, java.awt.BorderLayout.CENTER);
                 outLabel = new javax.swing.JLabel("Output: ");
                 stateLabel = new javax.swing.JLabel("State: idle");
                 javax.swing.JPanel bottom = new javax.swing.JPanel(new java.awt.GridLayout(2,1));
@@ -881,6 +1086,10 @@ public class microgpt {
                 stepBtn.addActionListener(e -> runOneStep());
                 autoBtn.addActionListener(e -> startAuto());
                 stopBtn.addActionListener(e -> stopAuto());
+                java.awt.event.ActionListener repaintViz = e -> vizPanel.repaint();
+                layerSel.addActionListener(repaintViz);
+                headSel.addActionListener(repaintViz);
+                labelsChk.addActionListener(repaintViz);
             }
 
             private double parseTemp() {
@@ -920,8 +1129,11 @@ public class microgpt {
             }
 
             private boolean doStep(double temperature) {
+                // capture input at this step for visualization
+                int stepInToken = tokenId;
+                int stepInPos = posId;
                 // forward one position
-                Value[] logits = app.gpt(tokenId, posId, keys, values);
+                Value[] logits = app.gpt(stepInToken, stepInPos, keys, values);
                 Value[] scaled = new Value[logits.length];
                 for (int i = 0; i < logits.length; i++) scaled[i] = logits[i].div(temperature);
                 Value[] probs = softmax(scaled);
@@ -937,6 +1149,7 @@ public class microgpt {
                 javax.swing.SwingUtilities.invokeLater(() -> {
                     outLabel.setText("Output: " + sample.toString());
                     stateLabel.setText(String.format("State: step %d, last token id=%d", posId, tokenId));
+                    vizPanel.showStep(stepInToken, stepInPos);
                 });
                 return done;
             }
@@ -964,6 +1177,180 @@ public class microgpt {
             }
 
             private void stopAuto() { auto = false; }
+
+            // Visualization panel: animates token flow and KV/attention per step
+            class VizPanel extends javax.swing.JPanel {
+                private int showToken = -1;
+                private int showPos = -1;
+                private double anim = 0.0; // 0..1 progress
+                private javax.swing.Timer timer;
+                VizPanel() { setPreferredSize(new java.awt.Dimension(800, 360)); }
+                void showStep(int token, int pos) {
+                    this.showToken = token;
+                    this.showPos = pos;
+                    this.anim = 0.0;
+                    if (timer != null && timer.isRunning()) timer.stop();
+                    timer = new javax.swing.Timer(18, e -> {
+                        anim += 0.05; // ~360ms total
+                        if (anim >= 1.0) { anim = 1.0; timer.stop(); }
+                        repaint();
+                    });
+                    timer.start();
+                    repaint();
+                }
+                @Override protected void paintComponent(java.awt.Graphics g) {
+                    super.paintComponent(g);
+                    int W = getWidth();
+                    int H = getHeight();
+                    // Layout regions
+                    int left = 16;
+                    int right = W - 16;
+                    int top = 8;
+                    int midY = top + (int)(H * 0.40);
+                    int kvTop = midY + 40;
+                    int kvH = H - kvTop - 10;
+                    // Titles
+                    g.setColor(java.awt.Color.DARK_GRAY);
+                    g.drawString("Token Flow", left, top + 14);
+                    g.drawString("KV Cache / Attention (Layer 0)", left, kvTop - 8);
+
+                    // Network nodes
+                    int nNodes = 5; // Emb, QKV, Heads, MLP, LMHead
+                    int[] nx = new int[nNodes];
+                    int[] ny = new int[nNodes];
+                    String[] labels = new String[]{"Embed+Pos", "Q/K/V", "Heads", "MLP", "LM Head"};
+                    for (int i = 0; i < nNodes; i++) {
+                        nx[i] = left + (i * (right - left - 40)) / (nNodes - 1) + 20;
+                        ny[i] = midY;
+                    }
+                    // Draw edges
+                    g.setColor(new java.awt.Color(200, 200, 200));
+                    for (int i = 0; i < nNodes - 1; i++) g.drawLine(nx[i], ny[i], nx[i+1], ny[i+1]);
+                    // Draw nodes
+                    java.awt.Color nodeCol = new java.awt.Color(235, 235, 235);
+                    g.setColor(nodeCol);
+                    int boxW = 90, boxH = 28;
+                    for (int i = 0; i < nNodes; i++) {
+                        g.fillRoundRect(nx[i]-boxW/2, ny[i]-boxH/2, boxW, boxH, 8, 8);
+                        g.setColor(java.awt.Color.GRAY);
+                        g.drawRoundRect(nx[i]-boxW/2, ny[i]-boxH/2, boxW, boxH, 8, 8);
+                        g.setColor(java.awt.Color.BLACK);
+                        drawCentered(g, labels[i], nx[i], ny[i] + 5);
+                    }
+                    // Animate token marker through pipeline
+                    if (showPos >= 0) {
+                        int seg = (int)Math.floor(anim * (nNodes - 1));
+                        seg = Math.max(0, Math.min(nNodes - 2, seg));
+                        double t = (anim * (nNodes - 1)) - seg;
+                        int sx = (int)Math.round(nx[seg] + (nx[seg+1] - nx[seg]) * t);
+                        int sy = (int)Math.round(ny[seg] + (ny[seg+1] - ny[seg]) * t);
+                        g.setColor(new java.awt.Color(255, 140, 0));
+                        g.fillOval(sx - 7, sy - 7, 14, 14);
+                        g.setColor(java.awt.Color.BLACK);
+                        String tokStr = (showToken == app.BOS ? "<BOS>" : String.valueOf(app.uchars.get(showToken)));
+                        drawCentered(g, tokStr, sx, sy - 12);
+                    }
+
+                    // KV cache grid for selected layer, colored by attention per head
+                    int layer = Math.max(0, layerSel.getSelectedIndex());
+                    int heads = app.nHead;
+                    int T = (keys == null || keys.isEmpty()) ? 0 : keys.get(layer).size();
+                    if (T > 0) {
+                        double[][][] A = app.getVisLastAttn();
+                        double[][] Qm = app.getVisQmag(), Km = app.getVisKmag(), Vm = app.getVisVmag();
+                        int cellW = Math.max(6, (right - left - 80) / Math.max(1, T));
+                        int cellH = Math.max(10, kvH / Math.max(1, heads));
+                        for (int h = 0; h < heads; h++) {
+                            boolean highlight = (headSel.getSelectedIndex() - 1) == h;
+                            for (int t = 0; t < T; t++) {
+                                double wgt = 0.0;
+                                if (A != null && layer < A.length && A[layer] != null && h < A[layer].length && A[layer][h] != null && t < A[layer][h].length) {
+                                    wgt = A[layer][h][t];
+                                }
+                                // map 0..1 to light->dark orange
+                                int base = 220 - (int)Math.round(160 * Math.min(1.0, Math.max(0.0, wgt)));
+                                int r = 255;
+                                int gcol = Math.max(80, base);
+                                int b = 60;
+                                java.awt.Color c = new java.awt.Color(r, gcol, b);
+                                if (highlight) c = c.darker();
+                                g.setColor(c);
+                                int x = left + 40 + t * cellW;
+                                int y = kvTop + h * cellH;
+                                g.fillRect(x, y, cellW - 2, cellH - 3);
+                                // Numeric attention labels
+                                if (labelsChk.isSelected() && cellW >= 26 && cellH >= 16) {
+                                    g.setColor(java.awt.Color.BLACK);
+                                    String s = String.format("%.2f", wgt);
+                                    java.awt.FontMetrics fm2 = g.getFontMetrics();
+                                    int tx = x + (cellW - fm2.stringWidth(s)) / 2;
+                                    int ty = y + (cellH + fm2.getAscent()) / 2 - 3;
+                                    g.drawString(s, tx, ty);
+                                }
+                                // outline newest cache cell
+                                if (t == T - 1) {
+                                    g.setColor(java.awt.Color.DARK_GRAY);
+                                    g.drawRect(x, y, cellW - 2, cellH - 3);
+                                }
+                            }
+                            g.setColor(java.awt.Color.BLACK);
+                            int labelY = kvTop + h * cellH + Math.min(cellH - 4, 14);
+                            g.drawString("Head " + h, left, labelY);
+                            // Q/K/V magnitude bars per head
+                            double qv = (Qm != null && layer < Qm.length && h < Qm[layer].length) ? Qm[layer][h] : 0.0;
+                            double kvv = (Km != null && layer < Km.length && h < Km[layer].length) ? Km[layer][h] : 0.0;
+                            double vv = (Vm != null && layer < Vm.length && h < Vm[layer].length) ? Vm[layer][h] : 0.0;
+                            // Find per-layer max for scaling
+                            double maxMag = 1e-9;
+                            if (Qm != null && layer < Qm.length) for (int hh = 0; hh < heads; hh++) maxMag = Math.max(maxMag, Qm[layer][hh]);
+                            if (Km != null && layer < Km.length) for (int hh = 0; hh < heads; hh++) maxMag = Math.max(maxMag, Km[layer][hh]);
+                            if (Vm != null && layer < Vm.length) for (int hh = 0; hh < heads; hh++) maxMag = Math.max(maxMag, Vm[layer][hh]);
+                            int bx = left + 70;
+                            int by = kvTop + h * cellH + 4;
+                            int bw = Math.max(30, Math.min(120, (right - left) / 6));
+                            int bh = 4;
+                            g.setColor(new java.awt.Color(70, 130, 180)); // Q blue
+                            g.fillRect(bx, by, (int)Math.round(bw * (qv / maxMag)), bh);
+                            g.setColor(new java.awt.Color(60, 170, 90)); // K green
+                            g.fillRect(bx, by + bh + 2, (int)Math.round(bw * (kvv / maxMag)), bh);
+                            g.setColor(new java.awt.Color(150, 60, 160)); // V purple
+                            g.fillRect(bx, by + 2*(bh + 2), (int)Math.round(bw * (vv / maxMag)), bh);
+                        }
+                        // Axis label
+                        g.setColor(java.awt.Color.DARK_GRAY);
+                        g.drawString("time →", left + 40 + Math.max(4, cellW * Math.max(0, T-5)), kvTop + heads * cellH + 12);
+                        // Animate separate K and V icons from Q/K/V node to newest cache column
+                        int qkvx = left + (1 * (right - left - 40)) / (5 - 1) + 20; // nx[1]
+                        int qkvy = midY;
+                        int newestX = left + 40 + (T - 1) * cellW + (cellW / 2);
+                        int topY = kvTop - 10;
+                        // progress only when anim is in segment [1,2]
+                        double segPos = anim * (5 - 1);
+                        double kvp = Math.max(0.0, Math.min(1.0, segPos - 1.0));
+                        int kx = (int)Math.round(qkvx + (newestX - qkvx) * kvp);
+                        int ky = (int)Math.round(qkvy + (topY - qkvy) * kvp);
+                        int vx = kx;
+                        int vy = ky + 10;
+                        // K icon
+                        g.setColor(new java.awt.Color(60, 170, 90));
+                        g.fillRect(kx - 5, ky - 5, 10, 10);
+                        g.setColor(java.awt.Color.BLACK);
+                        g.drawString("K", kx - 3, ky - 7);
+                        // V icon
+                        g.setColor(new java.awt.Color(150, 60, 160));
+                        g.fillRect(vx - 5, vy - 5, 10, 10);
+                        g.setColor(java.awt.Color.BLACK);
+                        g.drawString("V", vx - 3, vy - 7);
+                    } else {
+                        g.setColor(java.awt.Color.GRAY);
+                        g.drawString("KV cache empty. Click Start New, then Step.", left, kvTop + 16);
+                    }
+                }
+                private void drawCentered(java.awt.Graphics g, String s, int cx, int cy) {
+                    java.awt.FontMetrics fm = g.getFontMetrics();
+                    g.drawString(s, cx - fm.stringWidth(s) / 2, cy);
+                }
+            }
         }
     }
 }

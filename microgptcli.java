@@ -6,7 +6,7 @@ import java.util.*;
 
 // Port of microgpt.py to a single-file Java program with no dependencies.
 // Contains a create() factory and a main() entry so it can run with just the JRE.
-public class microgpt {
+public class microgptcli {
     // Random with fixed seed for reproducibility
     private static final Random RNG = new Random(42);
 
@@ -122,8 +122,8 @@ public class microgpt {
     }
 
     // Factory to construct the app (loads data, initializes model)
-    public static microgpt create() throws IOException {
-        microgpt app = new microgpt();
+    public static microgptcli create() throws IOException {
+        microgptcli app = new microgptcli();
         app.ensureInputTXT();
         app.loadDocs();
         app.initVocab();
@@ -133,7 +133,7 @@ public class microgpt {
 
     // Entry point: trains and runs inference
     public static void main(String[] args) throws Exception {
-        microgpt app = create();
+        microgptcli app = create();
         app.trainAndInfer();
     }
 
