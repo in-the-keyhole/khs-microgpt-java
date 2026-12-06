@@ -591,6 +591,30 @@ public class microgpt {
             javax.swing.SwingUtilities.invokeLater(() -> createAndShow(app));
         }
 
+        private static final java.awt.Color TOOLBAR_BG = new java.awt.Color(0xF2, 0xF4, 0xF7);
+        private static final java.awt.Color TOOLBAR_FG = new java.awt.Color(0x11, 0x18, 0x27);
+
+        private static void styleToolbar(javax.swing.JComponent panel) {
+            panel.setOpaque(true);
+            panel.setBackground(TOOLBAR_BG);
+            for (java.awt.Component c : panel.getComponents()) {
+                if (c instanceof javax.swing.JComponent) {
+                    ((javax.swing.JComponent) c).setOpaque(false);
+                }
+                if (c instanceof javax.swing.JLabel) {
+                    ((javax.swing.JLabel) c).setForeground(TOOLBAR_FG);
+                } else if (c instanceof javax.swing.AbstractButton) {
+                    javax.swing.AbstractButton b = (javax.swing.AbstractButton) c;
+                    b.setForeground(TOOLBAR_FG);
+                    b.setFocusPainted(false);
+                } else if (c instanceof javax.swing.JComboBox) {
+                    ((javax.swing.JComboBox<?>) c).setForeground(TOOLBAR_FG);
+                } else if (c instanceof javax.swing.JTextField) {
+                    ((javax.swing.JTextField) c).setForeground(TOOLBAR_FG);
+                }
+            }
+        }
+
         private static void createAndShow(microgpt app) {
             javax.swing.JFrame f = new javax.swing.JFrame("microgpt - Forward/Backward Visualizer");
             f.setDefaultCloseOperation(javax.swing.WindowConstants.EXIT_ON_CLOSE);
@@ -607,6 +631,7 @@ public class microgpt {
             top.add(stepBtn);
             top.add(autoBtn);
             top.add(status);
+            styleToolbar(top);
             root.add(top, java.awt.BorderLayout.NORTH);
 
             // Center: tabs for Attention and Gradient Norms
@@ -721,6 +746,7 @@ public class microgpt {
                 top.add(selector);
                 top.add(lossLabel);
                 top.add(rangeLabel);
+                UI.styleToolbar(top);
                 add(top, java.awt.BorderLayout.NORTH);
                 reloadNames();
                 selector.addActionListener(e -> {
@@ -1069,6 +1095,7 @@ public class microgpt {
                 controls.add(headSel);
                 labelsChk = new javax.swing.JCheckBox("Labels", false);
                 controls.add(labelsChk);
+                UI.styleToolbar(controls);
                 add(controls, java.awt.BorderLayout.NORTH);
 
                 javax.swing.JPanel center = new javax.swing.JPanel(new java.awt.BorderLayout());

@@ -4,7 +4,13 @@
     // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
     "version": "0.2.0",
     "configurations": [
-       
+        {
+            "type": "java",
+            "name": "microgptcli",
+            "request": "launch",
+            "mainClass": "microgptcli",
+            "projectName": "microgpt-gui_4d60b0ca"
+        },
         {
             "type": "java",
             "name": "Current File",
