@@ -29,7 +29,7 @@ public class microgptcli {
     private final List<Value> params = new ArrayList<>(); // flattened params
 
     // Optimizer buffers
-    private final double learningRate = 0.01;
+    private final double learningRate = 0.05; // python version 0.01
     private final double beta1 = 0.85;
     private final double beta2 = 0.99;
     private final double epsAdam = 1e-8;
