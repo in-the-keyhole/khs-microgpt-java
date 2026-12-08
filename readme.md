@@ -3,6 +3,7 @@
 
 
 # Summary
+- Based on Andrej Karpathy's excellent[BLOG](https://karpathy.github.io/2026/02/12/microgpt/)
 - The blog post walks through building a tiny GPT-style transformer from first principles: token embeddings, positional encodings, self-attention with multiple heads, a small MLP, and an output head.
 - It implements a minimal autograd engine to support backprop (à la micrograd), then trains the model on a tiny character-level dataset (names) and samples new names.
 - The focus is educational clarity over performance: compact code, few dependencies, and small model sizes to make the components and training dynamics easy to understand and tinker with.
