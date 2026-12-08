@@ -1,5 +1,5 @@
 
-# microgpt-java / GUI and CLI
+# microgpt-java
 
 
 # Summary
