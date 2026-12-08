@@ -40,19 +40,6 @@ Run CLI app
 java -cp bin microgptcli
 ```
 
-Copy to clipboard (optional)
-- GitHub adds a copy button to code blocks above.
-- Or copy a command manually per OS:
-
-macOS
-```bash
-printf 'java -cp bin microgpt\n' | pbcopy
-```
-
-Linux (with xclip)
-```bash
-printf 'java -cp bin microgpt\n' | xclip -selection clipboard
-```
 
 Windows PowerShell
 ```powershell
@@ -60,6 +47,6 @@ Windows PowerShell
 ```
 
 Notes
-- On first run, `input.txt` is fetched from GitHub; ensure network access. To avoid the download, pre-create `input.txt` in the repo root.
+- On first run, `input.txt` is fetched from GitHub, if it does not exist.
 - No external libraries are required; everything is standard Java + Swing.
  - Compiled classes are written to `bin/` (already git-ignored). Clean with `rm -rf bin/*` if needed.
