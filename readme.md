@@ -13,19 +13,51 @@ The Blog this work originates from can be found [HERE](https://karpathy.github.i
 
 
 # Quick start (Java)
-- Prerequisite: Install a JDK (Java 8+ is fine). Verify with `java -version` and `javac -version`.
+- Prerequisite: Install a JDK (Java 8+). Verify:
 
-Compile and Run the GUI app (Swing)
-- Comopile: `javac -d bin microgpt.java`
-- Launch: `java -cp bin microgpt`
-- Behavior: Opens a Swing UI that can train, show attention heatmaps, parameter matrices, and sample outputs. Training and visualization happen on small toy settings for speed.
+```bash
+java -version
+javac -version
+```
 
-- CLI mode toggle: Run the same binary without UI via `java -cp bin microgpt --nogui`.
+Compile (outputs to `bin/`)
+```bash
+javac -d bin microgpt.java microgptcli.java
+```
 
-Run the command-line app
-- Compile to bin/: `javac -d bin microgpt.java microgptcli.java`
-- Launch: `java -cp bin microgptcli`
-- Behavior: Trains for ~1000 steps and then prints a set of sampled names to stdout. Progress and loss are printed during training.
+Run GUI (Swing)
+```bash
+java -cp bin microgpt
+```
+
+Run GUI without UI (headless CLI mode of GUI app)
+```bash
+java -cp bin microgpt --nogui
+```
+
+Run CLI app
+```bash
+java -cp bin microgptcli
+```
+
+Copy to clipboard (optional)
+- GitHub adds a copy button to code blocks above.
+- Or copy a command manually per OS:
+
+macOS
+```bash
+printf 'java -cp bin microgpt\n' | pbcopy
+```
+
+Linux (with xclip)
+```bash
+printf 'java -cp bin microgpt\n' | xclip -selection clipboard
+```
+
+Windows PowerShell
+```powershell
+'java -cp bin microgpt' | Set-Clipboard
+```
 
 Notes
 - On first run, `input.txt` is fetched from GitHub; ensure network access. To avoid the download, pre-create `input.txt` in the repo root.
