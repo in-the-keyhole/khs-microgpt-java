@@ -12,6 +12,8 @@ microgpt-java is based on that work. It is a faithful rewrite of the blog’s Py
 
 The Blog this work originates from can be found [HERE](https://karpathy.github.io/2026/02/12/microgpt/)
 
+The Python version from the blog is also available as microgpt.py 
+
 
 # Quick start (Java)
 - Prerequisite: Install a JDK (Java 8+). Verify:
