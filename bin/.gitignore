@@ -1,0 +1,31 @@
+exe/
+
+# Build/output directories
+build/
+dist/
+out/
+target/
+
+# Java artifacts
+*.class
+*.jar
+*.war
+*.ear
+hs_err_pid*
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Coverage
+.coverage*
+htmlcov/
+
+# OS files
+.DS_Store
+Thumbs.db

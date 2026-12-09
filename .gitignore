@@ -1,7 +1,6 @@
 exe/
 
 # Build/output directories
-bin/
 build/
 dist/
 out/
